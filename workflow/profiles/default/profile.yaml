@@ -1,0 +1,11 @@
+software-deployment-method:
+  - conda
+printshellcmds: true
+rerun-incomplete: true
+
+# Memory (GB) of each job. With `--resources mem_gb=<N>` Snakemake only runs at
+# the same time the jobs whose mem_gb adds up to N or less, so the computer does
+# not run out of memory. ARACNe rules take their memory from config.yaml
+# (aracne/memory); the other rules use this default.
+default-resources:
+  mem_gb: 2

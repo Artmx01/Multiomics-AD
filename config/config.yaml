@@ -1,0 +1,33 @@
+# Networks from the SGCCA stable features (script 3.4_fit_SGCCA_&_stability.R).
+#
+# Input: the 6 tables that 3.4 writes, copied into resources/sgcca/ with
+# their original names: <layer>_<condition>_data_networks.tsv
+#   (e.g. methyl_AD_data_networks.tsv, mirna_control_data_networks.tsv)
+# Each table: first column 'gene' (feature ID), one column per sample.
+
+conditions: # one multilayer network per condition
+  - AD
+  - control
+
+layers: # omics joined in the matrix of each condition
+  - methyl
+  - rnaseq
+  - mirna
+
+edge_filter:
+  # Edges with both ends in one of these layers are removed after ARACNe-AP.
+  # methyl: no CpG-CpG edges, as in Ochoa et al. 2021 and 2023 (Front Genet)
+  remove_within_layer:
+    - methyl
+
+aracne:
+  commit: 30967ea10494fcb42c2bfd00604c94907da5397b # last commit (2018-04-12)
+  jar: resources/aracne/aracne.jar
+  pvalue: "1E-8" # p-value of the MI threshold (step 1 and bootstraps)
+  bootstrap:
+    n_boot: 200 # bootstraps per network
+    threads: 4 # threads of each bootstrap job
+  memory: # GB per job (the matrices have ~4,500 features)
+    threshold_gb: 4
+    bootstrap_gb: 6
+    consolidate_gb: 4

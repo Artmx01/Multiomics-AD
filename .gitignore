@@ -1,0 +1,17 @@
+# Snakemake
+.snakemake/
+results/
+logs/
+
+# Input tables and ARACNe-AP build (large or regenerable)
+resources/*
+!resources/.gitkeep
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# Editors / OS
+.vscode/
+.DS_Store

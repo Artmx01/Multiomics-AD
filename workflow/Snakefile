@@ -1,0 +1,233 @@
+from snakemake.utils import min_version
+
+min_version("9.0")
+
+
+configfile: "config/config.yaml"
+
+
+# AD and control (one multilayer network each)
+CONDITIONS = config["conditions"]
+# methyl, rnaseq, mirna (the omics stacked in the matrix of each condition)
+LAYERS = config["layers"]
+
+
+wildcard_constraints:
+    condition="|".join(CONDITIONS),
+    layer="|".join(LAYERS),
+    seed=r"\d+",
+
+
+# ---- File names -------------------------------------------------------------
+
+# Input: one table per layer x condition (3 x 2 = 6 files), written by
+# workflow/scripts/3.4_fit_SGCCA_&_stability.R and copied into resources/sgcca/
+SGCCA_BLOCK = "resources/sgcca/{layer}_{condition}_data_networks.tsv"
+
+# 01. Input of ARACNe-AP
+MATRIX = "results/01_aracne_input/multiomics_{condition}.tsv"
+FEATURE_LAYERS = "results/01_aracne_input/featureLayers_{condition}.tsv"
+REGULATORS = "results/01_aracne_input/regulators_{condition}.txt"
+
+# 02. ARACNe-AP (working files in aracne_{condition}/, deleted at the end except
+# the threshold)
+THRESHOLD = "results/02_aracne/aracne_{condition}/threshold"
+BOOTSTRAP_WORK = "results/02_aracne/aracne_{condition}/bootstraps/seed{seed}"
+BOOTSTRAP_NET = "results/02_aracne/aracne_{condition}/bootstrap_networks/bootstrapNetwork_seed{seed}.txt"
+CONSOLIDATED = "results/02_aracne/aracne_{condition}/bootstrap_networks/network.txt"
+NETWORK_RAW = "results/02_aracne/aracneNet_{condition}.tsv"
+
+# 03. Multilayer network (edges by type, without CpG-CpG)
+NETWORK = "results/03_multilayer_network/multiomicsNet_{condition}.tsv"
+EDGE_TYPES = "results/03_multilayer_network/edgeTypes_{condition}.tsv"
+
+
+rule all:
+    default_target: True
+    input:
+        expand(NETWORK, condition=CONDITIONS),
+        expand(EDGE_TYPES, condition=CONDITIONS),
+
+
+# ---- 01. Input of ARACNe-AP -------------------------------------------------
+
+
+# One matrix per condition with the 3 layers stacked (CpGs + genes + miRNAs as
+# rows, the same samples as columns), and the layer of every feature
+rule combine_layers:
+    input:
+        # The 3 tables of the condition, in the order of config.yaml (layers)
+        blocks=expand(SGCCA_BLOCK, layer=LAYERS, allow_missing=True),
+    output:
+        matrix=MATRIX,
+        layers=FEATURE_LAYERS,
+    log:
+        "logs/combine_layers/{condition}.log",
+    conda:
+        "envs/r_tidy.yaml"
+    params:
+        layers=LAYERS,
+    script:
+        "scripts/combine_layers.R"
+
+
+# Regulators of the network: every feature of the matrix (all layers), so
+# ARACNe-AP tests every pair of features
+rule aracne_regulators:
+    input:
+        MATRIX,
+    output:
+        REGULATORS,
+    log:
+        "logs/aracne/{condition}/regulators.log",
+    conda:
+        "envs/aracne.yaml"
+    shell:
+        "tail -n +2 {input:q} | cut -f1 > {output:q} 2> {log:q}"
+
+
+# ---- 02. ARACNe-AP ----------------------------------------------------------
+
+
+# Download ARACNe-AP at a fixed commit and build the jar (JDK + ant)
+rule install_aracne:
+    output:
+        config["aracne"]["jar"],
+    log:
+        "logs/install_aracne.log",
+    conda:
+        "envs/aracne.yaml"
+    params:
+        commit=config["aracne"]["commit"],
+        src="resources/aracne/ARACNe-AP",
+    shell:
+        """
+        rm -rf {params.src} && mkdir -p {params.src}
+        curl -sL https://github.com/califano-lab/ARACNe-AP/archive/{params.commit}.tar.gz \
+            | tar -xz --strip-components=1 -C {params.src}
+        (cd {params.src} && ant main) >{log} 2>&1
+        cp {params.src}/dist/aracne.jar {output}
+        """
+
+
+# ARACNe-AP. Step 1: MI threshold. Output: folder with miThreshold_p<pvalue>_samples<N>.txt
+rule aracne_threshold:
+    input:
+        matrix=MATRIX,
+        regulators=REGULATORS,
+        # ancient(): rebuilding the jar must not make the networks rerun
+        jar=ancient(config["aracne"]["jar"]),
+    output:
+        directory(THRESHOLD),
+    log:
+        "logs/aracne/{condition}/threshold.log",
+    conda:
+        "envs/aracne.yaml"
+    resources:
+        mem_gb=config["aracne"]["memory"]["threshold_gb"],
+    params:
+        pvalue=config["aracne"]["pvalue"],
+    shell:
+        """
+        mkdir -p {output}
+        java -Xmx{resources.mem_gb}G -jar {input.jar} \
+            -e {input.matrix} -o {output} --tfs {input.regulators} \
+            --pvalue {params.pvalue} --seed 1 --calculateThreshold \
+            &>{log}
+        """
+
+
+# ARACNe-AP. Step 2: one bootstrap per seed
+rule aracne_bootstrap:
+    input:
+        matrix=MATRIX,
+        regulators=REGULATORS,
+        threshold=THRESHOLD,
+        # ancient(): rebuilding the jar must not make the networks rerun
+        jar=ancient(config["aracne"]["jar"]),
+    output:
+        # ARACNe's working folder for this seed. After the mv it only holds a copy of
+        # the threshold file, so temp() lets Snakemake delete it when the job ends
+        work=temp(directory(BOOTSTRAP_WORK)),
+        # ARACNe names its output with a random ID; we rename it with the seed so the
+        # name is known in advance and the consolidate step can request it by expand.
+        # temp(): deleted once the network is consolidated
+        network=temp(BOOTSTRAP_NET),
+    log:
+        "logs/aracne/{condition}/bootstrap_seed{seed}.log",
+    conda:
+        "envs/aracne.yaml"
+    threads: config["aracne"]["bootstrap"]["threads"]
+    resources:
+        mem_gb=config["aracne"]["memory"]["bootstrap_gb"],
+    params:
+        pvalue=config["aracne"]["pvalue"],
+    shell:
+        """
+        mkdir -p {output.work}
+        # ARACNe looks for the threshold file inside -o, so it must be copied there
+        cp {input.threshold}/miThreshold_*.txt {output.work}/
+        # Java heap 2 GB below the job's memory: the JVM uses memory outside the heap
+        java -Xmx$(({resources.mem_gb} - 2))G -jar {input.jar} \
+            -e {input.matrix} -o {output.work} --tfs {input.regulators} \
+            --pvalue {params.pvalue} --threads {threads} --seed {wildcards.seed} \
+            &>{log}
+        # Each run writes exactly one bootstrapNetwork_*.txt; give it its fixed name
+        mv {output.work}/bootstrapNetwork_*.txt {output.network}
+        """
+
+
+# ARACNe-AP. Step 3: consolidate the bootstraps (edges kept at p < 0.05)
+rule aracne_consolidate:
+    input:
+        # One file per seed, already together in bootstrap_networks/
+        bootstraps=expand(
+            BOOTSTRAP_NET,
+            # int(): a value given with --config arrives as text
+            seed=range(1, int(config["aracne"]["bootstrap"]["n_boot"]) + 1),
+            allow_missing=True,
+        ),
+        # ancient(): rebuilding the jar must not make the networks rerun
+        jar=ancient(config["aracne"]["jar"]),
+    output:
+        # ARACNe writes network.txt inside the folder it consolidates.
+        # temp(): it is an identical copy of the network below
+        consolidated=temp(CONSOLIDATED),
+        # Network of ARACNe-AP, all edge types (kept): Regulator, Target, MI, pvalue
+        network=NETWORK_RAW,
+    log:
+        "logs/aracne/{condition}/consolidate.log",
+    conda:
+        "envs/aracne.yaml"
+    resources:
+        mem_gb=config["aracne"]["memory"]["consolidate_gb"],
+    shell:
+        """
+        java -Xmx$(({resources.mem_gb} - 2))G -jar {input.jar} \
+            -o $(dirname {output.consolidated}) --consolidate &>{log}
+        cp {output.consolidated} {output.network}
+        """
+
+
+# ---- 03. Multilayer network -------------------------------------------------
+
+
+# Layer of both ends and type of every edge (e.g. methyl-rnaseq), one row per
+# pair of features, and removal of the edges within the layers of config.yaml
+# (edge_filter: CpG-CpG). Also the number of edges of each type
+rule filter_edges:
+    input:
+        network=NETWORK_RAW,
+        layers=FEATURE_LAYERS,
+    output:
+        network=NETWORK,
+        edge_types=EDGE_TYPES,
+    log:
+        "logs/filter_edges/{condition}.log",
+    conda:
+        "envs/r_tidy.yaml"
+    params:
+        layers=LAYERS,
+        remove_within_layer=config["edge_filter"]["remove_within_layer"],
+    script:
+        "scripts/filter_edges.R"
