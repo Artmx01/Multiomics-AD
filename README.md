@@ -44,7 +44,7 @@ snakemake --workflow-profile workflow/profiles/default --cores 8 --resources mem
 Steps (all in `workflow/Snakefile`):
 - `combine_layers`: stacks the 3 layers of a condition into one matrix (same samples).
 - `aracne_regulators`: every feature is a regulator.
-- `install_aracne`, `aracne_threshold`, `aracne_bootstrap` (150), `aracne_consolidate`: ARACNe-AP.
+- `install_aracne`, `aracne_threshold`, `aracne_bootstrap` (200), `aracne_consolidate`: ARACNe-AP.
 - `filter_edges`: one row per pair of features, layer of both ends and edge type; removes CpG–CpG edges (as in Ochoa et al. 2021, 2023, *Front Genet*).
 
 Outputs: `results/03_multilayer_network/multiomicsNet_{AD,control}.tsv` and `edgeTypes_{AD,control}.tsv` (edges per type).
