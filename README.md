@@ -46,6 +46,18 @@ Steps (all in `workflow/Snakefile`):
 - `aracne_regulators`: every feature is a regulator.
 - `install_aracne`, `aracne_threshold`, `aracne_bootstrap` (200), `aracne_consolidate`: ARACNe-AP.
 - `filter_edges`: one row per pair of features, layer of both ends and edge type; removes CpG–CpG edges (as in Ochoa et al. 2021, 2023, *Front Genet*).
+- `gene_symbols`, `annotate_networks`: gene symbols (org.Hs.eg.db) in the networks.
+- `complete_nodes`: the same nodes in both networks (nodes of the other network as `dummy`).
+- `network_topology`: whole network, gene layer and pairs of layers (density, distances); metrics of every node and Leiden communities.
+- `network_null`: 1,000 random networks with the same degrees within each edge type (null model).
+- `community_enrichment`: GO BP of the genes of each Leiden community (clusterProfiler).
+- `table_topology`: Table 1 (global topology of the whole network and of the RNA layer).
+- `plot_figure1`, `plot_figure_s2`, `plot_figure_s3`, `plot_networks`, `plot_community_enrichment`: figures (Supplementary Figure S1 is made outside this workflow).
 
-Outputs: `results/03_multilayer_network/multiomicsNet_{AD,control}.tsv` and `edgeTypes_{AD,control}.tsv` (edges per type).
+Outputs:
+- `results/03_multilayer_network/`: `multiomicsNet_{AD,control}.tsv`, `edgeTypes_*` (edges per type), `multiomicsNetNamed_*` (with gene symbols), `nodes_*`.
+- `results/04_network_topology/`: `globalMetrics_*`, `layers_*`, `layerPairs_*`, `layerDistances_*`, `nodeMetrics_*`, `nullModel_*`, `nullSummary_*`.
+- `results/05_communities/`: `communityEnrichment_*`.
+- `results/tables/`: `Tabla1_topology.tsv`.
+- `results/plots/`: `Figura1_networks.{pdf,jpeg}`, `FiguraS2_topology.*`, `FiguraS3_communities.*`, `communities/` (exploration), `networks/`.
 

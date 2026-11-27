@@ -40,6 +40,39 @@ NETWORK_RAW = "results/02_aracne/aracneNet_{condition}.tsv"
 # 03. Multilayer network (edges by type, without CpG-CpG)
 NETWORK = "results/03_multilayer_network/multiomicsNet_{condition}.tsv"
 EDGE_TYPES = "results/03_multilayer_network/edgeTypes_{condition}.tsv"
+# Gene symbol of every gene of the networks (one table for both conditions)
+GENE_SYMBOLS = "results/03_multilayer_network/geneSymbols.tsv"
+# Network with gene symbols (name_a, name_b): the input of every later analysis
+NETWORK_NAMED = "results/03_multilayer_network/multiomicsNetNamed_{condition}.tsv"
+# Nodes of every network, the same in all conditions (status: connected / dummy)
+NODES = "results/03_multilayer_network/nodes_{condition}.tsv"
+
+# 04. Topology of every network (whole network, gene layer, between layers)
+TOPOLOGY_GLOBAL = "results/04_network_topology/globalMetrics_{condition}.tsv"
+TOPOLOGY_LAYERS = "results/04_network_topology/layers_{condition}.tsv"
+TOPOLOGY_PAIRS = "results/04_network_topology/layerPairs_{condition}.tsv"
+TOPOLOGY_NODES = "results/04_network_topology/nodeMetrics_{condition}.tsv"
+TOPOLOGY_DISTANCES = "results/04_network_topology/layerDistances_{condition}.tsv"
+# Null model: random networks with the same degrees within each edge type
+NULL_MODEL = "results/04_network_topology/nullModel_{condition}.tsv"
+NULL_SUMMARY = "results/04_network_topology/nullSummary_{condition}.tsv"
+
+# 05. Function of the Leiden communities (GO BP of their genes)
+COMMUNITY_ENRICHMENT = "results/05_communities/communityEnrichment_{condition}.tsv"
+
+# Tables of the paper
+TABLE1 = "results/tables/Tabla1_topology.tsv"
+
+# Figures
+FIGURE1 = "results/plots/Figura1_networks"
+# Supplementary Figure S1 is made outside this workflow
+FIGURE_S2 = "results/plots/FiguraS2_topology"
+FIGURE_S3 = "results/plots/FiguraS3_communities"
+THEME = "workflow/scripts/plots/theme_pub.R"
+# Drawing of the networks, shared by Figure 1a and plot_networks
+NETWORK_DRAWING = "workflow/scripts/plots/network_drawing.R"
+# Panels from the topology tables, shared by Figures 1 and S2
+TOPOLOGY_PANELS = "workflow/scripts/plots/topology_panels.R"
 
 
 rule all:
@@ -47,6 +80,16 @@ rule all:
     input:
         expand(NETWORK, condition=CONDITIONS),
         expand(EDGE_TYPES, condition=CONDITIONS),
+        expand(NETWORK_NAMED, condition=CONDITIONS),
+        expand(NODES, condition=CONDITIONS),
+        expand(TOPOLOGY_NODES, condition=CONDITIONS),
+        TABLE1,
+        # GO of the communities: input of H3 (Figure 4); exploration figure only
+        "results/plots/communities/communityEnrichment.pdf",
+        f"{FIGURE1}.pdf",
+        f"{FIGURE_S2}.pdf",
+        f"{FIGURE_S3}.pdf",
+        "results/plots/networks/networks.pdf",
 
 
 # ---- 01. Input of ARACNe-AP -------------------------------------------------
@@ -231,3 +274,273 @@ rule filter_edges:
         remove_within_layer=config["edge_filter"]["remove_within_layer"],
     script:
         "scripts/filter_edges.R"
+
+
+# Gene symbol (org.Hs.eg.db, offline) of every gene of the networks, for the
+# labels of the plots
+rule gene_symbols:
+    input:
+        networks=expand(NETWORK, condition=CONDITIONS),
+    output:
+        GENE_SYMBOLS,
+    log:
+        "logs/gene_symbols.log",
+    conda:
+        "envs/annotation.yaml"
+    script:
+        "scripts/gene_symbols.R"
+
+
+# Network with a readable name for both ends of every edge (gene symbol; ID for
+# CpGs and miRNAs), keeping the original IDs. Every later analysis uses it
+rule annotate_networks:
+    input:
+        network=NETWORK,
+        symbols=GENE_SYMBOLS,
+    output:
+        NETWORK_NAMED,
+    log:
+        "logs/annotate_networks/{condition}.log",
+    conda:
+        "envs/r_tidy.yaml"
+    script:
+        "scripts/annotate_networks.R"
+
+
+# Same nodes in every network: the union of the nodes with edges in any
+# condition. Nodes of the other network only are added as "dummy" (degree 0
+# because SGCCA did not select them here, not because they have no relations)
+rule complete_nodes:
+    input:
+        networks=expand(NETWORK_NAMED, condition=CONDITIONS),
+    output:
+        expand(NODES, condition=CONDITIONS),
+    log:
+        "logs/complete_nodes.log",
+    conda:
+        "envs/r_tidy.yaml"
+    params:
+        conditions=CONDITIONS,
+    script:
+        "scripts/complete_nodes.R"
+
+
+# ---- 04. Topology ------------------------------------------------------------
+
+
+# Topology of the network of one condition, only over the nodes with edges:
+# whole network and gene layer (global metrics and Leiden communities), the
+# blocks of edges of every pair of layers (density), and the metrics of every
+# node (neighbors in each layer, participation across layers, betweenness,
+# PageRank, coreness, community). The SGCCA tables give the % of the selected
+# features that have edges
+rule network_topology:
+    input:
+        network=NETWORK_NAMED,
+        nodes=NODES,
+        blocks=expand(SGCCA_BLOCK, layer=LAYERS, allow_missing=True),
+    output:
+        global_=TOPOLOGY_GLOBAL,
+        layers=TOPOLOGY_LAYERS,
+        pairs=TOPOLOGY_PAIRS,
+        distances=TOPOLOGY_DISTANCES,
+        nodes=TOPOLOGY_NODES,
+    log:
+        "logs/network_topology/{condition}.log",
+    conda:
+        "envs/network_analysis.yaml"
+    params:
+        layers=LAYERS,
+        remove_within_layer=config["edge_filter"]["remove_within_layer"],
+        resolution=config["network_topology"]["communities"]["resolution"],
+        seed=config["network_topology"]["communities"]["seed"],
+    script:
+        "scripts/network_topology.R"
+
+
+# Null model: n_rand random networks with the same nodes and the same degree of
+# every node within each edge type (each type rewired on its own, so no CpG-CpG
+# edge appears). Clustering, assortativity, mean shortest path and modularity
+# of the random networks against the real one (z-score, empirical p)
+rule network_null:
+    input:
+        network=NETWORK_NAMED,
+        global_=TOPOLOGY_GLOBAL,
+    output:
+        null_model=NULL_MODEL,
+        summary=NULL_SUMMARY,
+    log:
+        "logs/network_null/{condition}.log",
+    conda:
+        "envs/network_analysis.yaml"
+    params:
+        n_rand=config["network_topology"]["null_model"]["n_rand"],
+        resolution=config["network_topology"]["communities"]["resolution"],
+        seed=config["network_topology"]["communities"]["seed"],
+    script:
+        "scripts/network_null.R"
+
+
+# GO BP over-representation of the genes (RNA layer) of every Leiden community
+# with at least min_genes genes (clusterProfiler::compareCluster)
+rule community_enrichment:
+    input:
+        TOPOLOGY_NODES,
+    output:
+        COMMUNITY_ENRICHMENT,
+    log:
+        "logs/community_enrichment/{condition}.log",
+    conda:
+        "envs/enrichment.yaml"
+    params:
+        min_genes=config["community_enrichment"]["min_genes"],
+        pvalue=config["community_enrichment"]["pvalue"],
+    script:
+        "scripts/community_enrichment.R"
+
+
+# Table 1 of the paper: global topology of the whole network and of the RNA
+# layer, control and AD (values rounded as in the paper)
+rule table_topology:
+    input:
+        expand(TOPOLOGY_GLOBAL, condition=CONDITIONS),
+    output:
+        TABLE1,
+    log:
+        "logs/tables/table1.log",
+    conda:
+        "envs/network_analysis.yaml"
+    script:
+        "scripts/table_topology.R"
+
+
+# ---- Figures ----------------------------------------------------------------
+
+
+# Figure 1, features and architecture of the networks: (a) SGCCA features
+# selected only in control, in both or only in AD, (b) multilayer network of
+# each condition, (c) layers and density of the edges within and between them,
+# (d) mean shortest path between layers, (e) bridges between layers, (f) hubs
+# of each layer (PageRank)
+rule plot_figure1:
+    input:
+        networks=expand(NETWORK_NAMED, condition=CONDITIONS),
+        layers=expand(TOPOLOGY_LAYERS, condition=CONDITIONS),
+        pairs=expand(TOPOLOGY_PAIRS, condition=CONDITIONS),
+        distances=expand(TOPOLOGY_DISTANCES, condition=CONDITIONS),
+        nodes=expand(TOPOLOGY_NODES, condition=CONDITIONS),
+        blocks=expand(SGCCA_BLOCK, layer=LAYERS, condition=CONDITIONS),
+        theme=THEME,
+        network_drawing=NETWORK_DRAWING,
+        topology_panels=TOPOLOGY_PANELS,
+    output:
+        pdf=f"{FIGURE1}.pdf",
+        jpeg=f"{FIGURE1}.jpeg",
+    log:
+        "logs/plots/figure1.log",
+    conda:
+        "envs/plots_r.yaml"
+    params:
+        conditions=CONDITIONS,
+        top_genes=config["network_plots"]["top_genes"],
+        top_bridges=config["figure1"]["top_bridges"],
+        top_hubs=config["figure1"]["top_hubs"],
+        seed=config["network_plots"]["seed"],
+    script:
+        "scripts/plots/plot_figure1.R"
+
+
+# Exploration figure (not in the paper): GO BP terms of the genes of each
+# Leiden community (rule community_enrichment)
+rule plot_community_enrichment:
+    input:
+        enrichment=expand(COMMUNITY_ENRICHMENT, condition=CONDITIONS),
+        theme=THEME,
+        network_drawing=NETWORK_DRAWING,
+        topology_panels=TOPOLOGY_PANELS,
+    output:
+        pdf="results/plots/communities/communityEnrichment.pdf",
+        png="results/plots/communities/communityEnrichment.png",
+    log:
+        "logs/plots/community_enrichment.log",
+    conda:
+        "envs/plots_r.yaml"
+    params:
+        conditions=CONDITIONS,
+        top_terms=config["community_enrichment"]["top_terms"],
+    script:
+        "scripts/plots/plot_community_enrichment.R"
+
+
+# Supplementary Figure S3: (a, b) layers of the Leiden communities of control
+# and AD, (c, d) network of the communities of each condition, each named by its
+# most enriched GO BP term
+rule plot_figure_s3:
+    input:
+        nodes=expand(TOPOLOGY_NODES, condition=CONDITIONS),
+        networks=expand(NETWORK_NAMED, condition=CONDITIONS),
+        enrichment=expand(COMMUNITY_ENRICHMENT, condition=CONDITIONS),
+        theme=THEME,
+        network_drawing=NETWORK_DRAWING,
+        topology_panels=TOPOLOGY_PANELS,
+    output:
+        pdf=f"{FIGURE_S3}.pdf",
+        jpeg=f"{FIGURE_S3}.jpeg",
+    log:
+        "logs/plots/figure_s3.log",
+    conda:
+        "envs/plots_r.yaml"
+    params:
+        conditions=CONDITIONS,
+        seed=config["network_plots"]["seed"],
+    script:
+        "scripts/plots/plot_figure_s3.R"
+
+
+# The networks of panel 1a as a figure of their own, bigger, to explore them:
+# color = layer, size = degree, labels = miRNAs and the genes of highest degree
+rule plot_networks:
+    input:
+        networks=expand(NETWORK_NAMED, condition=CONDITIONS),
+        theme=THEME,
+        network_drawing=NETWORK_DRAWING,
+    output:
+        pdf="results/plots/networks/networks.pdf",
+        png="results/plots/networks/networks.png",
+    log:
+        "logs/plots/networks.log",
+    conda:
+        "envs/plots_r.yaml"
+    params:
+        conditions=CONDITIONS,
+        top_genes=config["network_plots"]["top_genes"],
+        seed=config["network_plots"]["seed"],
+    script:
+        "scripts/plots/plot_networks.R"
+
+
+# Supplementary Figure S2: (a) degree distribution by layer, (b) mutual
+# information of the edges of each type, (c) real network against the random
+# networks of the null model
+rule plot_figure_s2:
+    input:
+        nodes=expand(TOPOLOGY_NODES, condition=CONDITIONS),
+        networks=expand(NETWORK_NAMED, condition=CONDITIONS),
+        pairs=expand(TOPOLOGY_PAIRS, condition=CONDITIONS),
+        null_model=expand(NULL_MODEL, condition=CONDITIONS),
+        null_summary=expand(NULL_SUMMARY, condition=CONDITIONS),
+        theme=THEME,
+        network_drawing=NETWORK_DRAWING,
+        topology_panels=TOPOLOGY_PANELS,
+    output:
+        pdf=f"{FIGURE_S2}.pdf",
+        jpeg=f"{FIGURE_S2}.jpeg",
+    log:
+        "logs/plots/figure_s2.log",
+    conda:
+        "envs/plots_r.yaml"
+    params:
+        conditions=CONDITIONS,
+        seed=config["network_plots"]["seed"],
+    script:
+        "scripts/plots/plot_figure_s2.R"

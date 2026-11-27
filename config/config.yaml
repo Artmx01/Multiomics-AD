@@ -20,6 +20,27 @@ edge_filter:
   remove_within_layer:
     - methyl
 
+network_topology: # rules network_topology and network_null
+  communities: # Leiden, objective modularity (as in AD_TF_msex)
+    resolution: 1
+    seed: 2026
+  null_model: # random networks, same degrees within each edge type
+    n_rand: 1000
+
+community_enrichment: # GO BP of the genes of each Leiden community
+  min_genes: 10 # communities with fewer genes (RNA layer) are skipped
+  pvalue: 0.05 # cutoff of the adjusted p-value (BH)
+  top_terms: 3 # most significant terms per community in the exploration plot
+
+# Figures (rules plot_*; scripts in workflow/scripts/plots/)
+figure1:
+  top_bridges: 10 # nodes with the highest betweenness labeled (panel e)
+  top_hubs: 5 # nodes with the highest PageRank in each layer (panel f)
+
+network_plots: # drawing of the networks (rule plot_networks)
+  top_genes: 15 # genes with the highest degree get a label (plus every miRNA)
+  seed: 1 # seed of the layout: same picture every run
+
 aracne:
   commit: 30967ea10494fcb42c2bfd00604c94907da5397b # last commit (2018-04-12)
   jar: resources/aracne/aracne.jar
